@@ -282,11 +282,12 @@ def main(R_list, T_i_list, T_e_list, T_d_list, tau_es_list, H_list, B_list, m=10
 
     for num in range(photons_use):
         loc_r, loc_nu, flag = method.get_soft(inform, num_file)
-        # Since the energy grid is log10(nu), so we direct employ "nu_list * dlg_nu"
+        # Calculate the spectrum of one superphoton (and convert photons s^-1 to photons s^-1 Hz^-1)
         one_spec = method.scattering(nu_list[loc_nu], n_e_list[loc_r], T_e_list[loc_r], H_list[loc_r], nu_list,
-                                     error, False) * weight[loc_r, loc_nu, flag] / nu_list / dlg_nu  # from dN to N_nu
-        seed_total_list[loc_nu] += weight[loc_r, loc_nu, flag] / nu_list[
-            loc_nu] / dlg_nu  # Count the used seed photon number
+                                     error, False) * weight[loc_r, loc_nu, flag] / nu_list / dlg_nu / math.log(10)
+        # Count the seed photon number actually used (unit: photons s^-1 Hz^-1)
+        seed_total_list[loc_nu] += weight[loc_r, loc_nu, flag] / nu_list[loc_nu] / dlg_nu / math.log(10)
+
         num_total_list += one_spec
         if flag == 0:
             num_self_list += one_spec  # Self-Compton
@@ -315,15 +316,14 @@ def main(R_list, T_i_list, T_e_list, T_d_list, tau_es_list, H_list, B_list, m=10
 
     en_total[0] = L_Edd
     for col in range(3):
-        # Since the energy grid is log10(nu), so we direct employ "nu_list * dlg_nu"
-        en_total[col + 1] = en_data[:, col + 2].sum() * dlg_nu
+        en_total[col + 1] = en_data[:, col + 2].sum() * dlg_nu * math.log(10)
 
     return en_total, num_data, flux_data, en_data
 
 
 def find_domain(nu_min_fd, nu_max_fd, bins_fd, T_e_list_fd, T_d_list_fd, n_e_list_fd, H_list_fd, B_list_fd, R_list_fd,
                 cof_br_fd):
-    """Adjust the range of frequency domain and produce the grid of frequency
+    """Adjust the range of frequency domain and produce the grid of frequency (logarithmic bin centers)
 
     Args:
         nu_min_fd: The minimum value of frequency
@@ -339,7 +339,7 @@ def find_domain(nu_min_fd, nu_max_fd, bins_fd, T_e_list_fd, T_d_list_fd, n_e_lis
 
     Return:
         bins_use_fd: The number of bins of frequency after adjustment
-        nu_list_fd: An array recording frequency
+        nu_list_fd: An array recording frequency (logarithmic bin centers)
 
     """
     # The range of frequency from temperature
@@ -362,7 +362,8 @@ def find_domain(nu_min_fd, nu_max_fd, bins_fd, T_e_list_fd, T_d_list_fd, n_e_lis
     min_value_fd = np.min([nu_min_fd, nu_e_min / 1e3, nu_d_min / 1e3, nu_abs_max / 10, nu_abs_min / 10])  # For safety
 
     # Adjust the range of frequency
-    lg_nu_max_fd, lg_nu_min_fd = int(math.log10(max_value_fd)), int(math.log10(min_value_fd))
+    lg_nu_max_fd = math.ceil(math.log10(max_value_fd))
+    lg_nu_min_fd = math.floor(math.log10(min_value_fd))
     dlg_nu_fd = math.log10(nu_max_fd / nu_min_fd) / bins_fd  # Keep the been width
     bins_use_fd = int((lg_nu_max_fd - lg_nu_min_fd) / dlg_nu_fd)
     print('The reasonable range of frequency: 1e' + str(lg_nu_min_fd) + ' ~ 1e' + str(lg_nu_max_fd) + ' Hz')
