@@ -13,9 +13,9 @@ Z = [0]  # The mass fraction of mental
 A_Z = [0]  # The atomic number of mental
 
 # Control method
-nu_min = 1.0e14  # The minimum of photon energy, in unit of Hz
-nu_max = 1.0e21  # The maximum of photon energy, in unit of Hz
-bins = 80  # The number of bins of frequency
+nu_min = 1.0e14  # The minimum of photon energy, in unit of Hz, default value is 1.0e14
+nu_max = 1.0e21  # The maximum of photon energy, in unit of Hz, default value is 1.0e21
+bins = 200  # Initial number of frequency bins, used to set the target resolution
 photons = 1000000  # The number of super-photons for Monte Carlo method (~1e4 is suggested)
 error = 1e-6  # The error of calculation
 

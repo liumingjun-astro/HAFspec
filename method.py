@@ -5,6 +5,8 @@ import math
 import random
 import scipy.special
 from const import *
+from functools import lru_cache
+from pathlib import Path
 
 
 # The followed part obtains the soft photons for the Comptonization of ADAF and corona
@@ -22,6 +24,7 @@ def seed_photon(nu_sp, T_e_sp, n_e_sp, B_sp, cof_br_sp, T_d_sp, A_sp, H_sp):
         T_d_sp: The effective temperature of soft photons for ext-Compton
         A_sp: he one-side surface area of the ring in accretion flow
         H_sp: The half-height of accretion flows
+        radius_sp: added by YLWang, for using external function to calculate external soft photons, in unit of cm
 
     Return:
         N_self_sp: The number of unscattered seed photons for self-Compton
@@ -35,8 +38,8 @@ def seed_photon(nu_sp, T_e_sp, n_e_sp, B_sp, cof_br_sp, T_d_sp, A_sp, H_sp):
         F_in_sp = 0
     else:
         chi_nu_sp = emissivity(nu_sp, T_e_sp, n_e_sp, B_sp, cof_br_sp)
-        kappa_nu_sp = chi_nu_sp / (4 * math.pi * B_nu_sp)
-        tau_abs_sp = (math.pi ** 0.5 / 2) * kappa_nu_sp * H_sp
+        kappa_nu_sp = chi_nu_sp / (4 * math.pi * B_nu_sp)  # the absorption coefficient at Z=0
+        tau_abs_sp = (math.pi ** 0.5 / 2) * kappa_nu_sp * H_sp  # integrated from Z=0 to Z=inf, assuming Gaussin density distribution
         F_in_sp = 2 * math.pi / 3 ** 0.5 * B_nu_sp * (1 - math.exp(-2 * 3 ** 0.5 * tau_abs_sp))
     N_self_sp = F_in_sp * A_sp / (h * nu_sp)
 
@@ -59,7 +62,7 @@ def seed_photon(nu_sp, T_e_sp, n_e_sp, B_sp, cof_br_sp, T_d_sp, A_sp, H_sp):
 
 
 def emissivity(nu_em, T_e_em, n_e_em, B_em, cof_br_em):
-    """Calculate the emissivity of bremsstrahlung and synchrotron radiation
+    """Calculate the emissivity of bremsstrahlung and synchrotron radiation (unit: erg/s/cm^3/Hz)
 
     Args:
         nu_em: The frequency of photons
@@ -107,7 +110,7 @@ def blackbody(nu_bb, T_bb):
         T_bb: The temperature of electrons
 
     Return:
-        The flux of blackbody radiation
+        The specific intensity of blackbody radiation
 
     """
     if T_bb <= 0:
@@ -162,6 +165,7 @@ def gaunt(nu_ga, T_e_ga):
 
 # The followed part obtains the self-absorption frequency of bremsstrahlung and synchrotron radiation
 # See Rybicki & Lightman 1979 and Narayan & Yi 1995, ApJ for detailed information
+# Note that the self-absorption frequencies here are calculated only for determining the frequency grid used in calculation
 
 
 def cal_nu(nu_cn, T_e_cn, n_e_cn, H_cn, B_cn, R_cn, cof_br_cn, task_cn):
@@ -201,9 +205,17 @@ def cal_nu(nu_cn, T_e_cn, n_e_cn, H_cn, B_cn, R_cn, cof_br_cn, task_cn):
         if bessel_cn == 0:
             return 0
         else:
-            return 2.49 * 10 ** -10 * 4 * math.pi * n_e_cn * R_cn / B_cn / theta_e_cn ** 3 / bessel_cn * i_m(x_M) - 1
-    else:
-        return 0
+            return (
+                2.49e-10
+                * 4 * math.pi
+                * n_e_cn * R_cn
+                / B_cn
+                / theta_e_cn ** 3
+                / bessel_cn
+                * i_m(x_M)
+                / (4.0505 * x_M)  # this line is added to correct a previous mistake in the formula
+                - 1
+            )
 
 
 def find_nu(T_e_fn, n_e_fn, H_fn, B_fn, R_fn, cof_br_fn, er_inf=1e-12, er_x=1e-7, cal_max_d=100):
@@ -279,8 +291,6 @@ def get_soft(inform_gs, num_file_gs):
     find_gs = False
     count_gs = 0  # Count the times of loop
     cal_max_gs = range_gs * 50  # The maximum times of loop
-    loc_list_gs = np.where(num_file_gs == num_max_gs)
-    loc_r_gs, loc_nu_gs, flag_gs = loc_list_gs[0][0], loc_list_gs[1][0], loc_list_gs[2][0]
     while not find_gs:
         # Reject method
         loc_gs = random.randint(0, range_gs - 1)
@@ -296,7 +306,7 @@ def get_soft(inform_gs, num_file_gs):
 
 
 def scattering(nu_sca, n_e_sca, T_sca, H_sca, nu_list_sca, w_min_sca=1e-6, complex_sca=False):
-    """Calculate the spectrum of one super-photon
+    """Calculate the spectral shape of one super-photon
 
     Args:
         nu_sca: The initial frequency of super-photons
@@ -308,17 +318,17 @@ def scattering(nu_sca, n_e_sca, T_sca, H_sca, nu_list_sca, w_min_sca=1e-6, compl
         complex_sca: Describe the position of particles
 
     Return:
-        The spectrum of photon number produced by one super-photon
+        The spectral shape produced by one super-photon
 
     Ref:
         Pozdnyakov et al. 1977, SvA, Section 6
         Pozdnyakov et al. 1983, ASPRv, Section 9.3 & 9.6
 
     """
-    w0_sca = 1
-    omega_sca = rand_unit_vector()  # The initial direction of wavevector for super-photons
-    N_nu_sca = np.zeros_like(nu_list_sca)  # Recording the spectrum of one super-photon
-    bin_width_sca = math.log10(np.max(nu_list_sca) / np.min(nu_list_sca[0])) / (len(nu_list_sca) - 1)
+    w0_sca = 1  # the ratio of the superphoton weight that has not yet escaped
+    omega_sca = rand_unit_vector()  # The initial direction of wave vector for super-photons
+    N_nu_sca = np.zeros_like(nu_list_sca)  # Recording the spectral shape of one super-photon
+    bin_width_sca = math.log10(np.max(nu_list_sca) / np.min(nu_list_sca)) / (len(nu_list_sca) - 1)
     if not complex_sca:
         while w0_sca > w_min_sca:
             # Compute the escape probability
@@ -326,12 +336,12 @@ def scattering(nu_sca, n_e_sca, T_sca, H_sca, nu_list_sca, w_min_sca=1e-6, compl
             escape_sca = math.exp(-H_sca / lambda_bar_sca)
 
             # Compute the escape spectrum and the new weight of super-photons
-            pos_sca = round(math.log10(nu_sca / nu_list_sca[0]) / bin_width_sca)
+            pos_sca = round(math.log10(nu_sca / nu_list_sca[0]) / bin_width_sca)  # the index of current frequency
             if 0 <= pos_sca < len(nu_list_sca):
                 N_nu_sca[pos_sca] += w0_sca * escape_sca
             w0_sca *= 1 - escape_sca
 
-            # Compute the frequency and direction of super-photons after Compton scattering
+            # Compute the frequency and direction of super-photon after Compton scattering
             p_sca, v_sca = find_moment(T_sca, omega_sca, nu_sca)
             nu_sca, omega_sca = compton(nu_sca, omega_sca, p_sca, v_sca)
         return N_nu_sca
@@ -354,7 +364,7 @@ def scattering(nu_sca, n_e_sca, T_sca, H_sca, nu_list_sca, w_min_sca=1e-6, compl
             # Select the random free path and find the coordinate of scattering
             lambda_sca = -lambda_bar_sca * math.log(1 - random.random() * (1 - math.exp(-l_sca / lambda_bar_sca)))
             h0_sca = h0_sca + lambda_sca * omega_sca[2]
-            h0_sca = h0_sca % H_sca
+            h0_sca = h0_sca % H_sca  # this can be problematic if h0_sca is negative
 
             # Compute the frequency and direction of super-photons after Compton scattering
             p_sca, v_sca = find_moment(T_sca, omega_sca, nu_sca)
@@ -406,8 +416,7 @@ def compton(nu_comp, omega_comp, p_comp, v_comp):
                 1.0 + h * nu_comp * (1.0 - sca_comp) / (gamma_comp * m_e * c * c * (1.0 - mu_p_comp * beta_comp)))
         x_p_comp = x_comp * x_ra_comp
         diff_inv_comp = 1.0 / x_comp - 1.0 / x_p_comp
-        Y_comp = (
-                         1.0 / x_ra_comp + x_ra_comp + 4.0 * diff_inv_comp + 4.0 * diff_inv_comp * diff_inv_comp) / x_ra_comp / x_ra_comp
+        Y_comp = (1.0 / x_ra_comp + x_ra_comp + 4.0 * diff_inv_comp + 4.0 * diff_inv_comp * diff_inv_comp) * x_ra_comp ** 2
 
         # Produce random number and test the selection condition
         condition_fm = Y_comp - 2.0 * random.random()
@@ -415,16 +424,33 @@ def compton(nu_comp, omega_comp, p_comp, v_comp):
     return nu_p_comp, omega_p_comp
 
 
+@lru_cache(maxsize=1)  # save the mean free path lookup table in memory for faster access
+def _load_mfp_table():
+    """Load and cache the mean free path lookup table.
+
+    The table stores the mean free path multiplied by the electron
+    number density, in units of cm^-2.
+
+    The first axis corresponds to log10(T) and the second axis
+    corresponds to log10(nu).
+    """
+
+    path = Path(__file__).with_name("data_mfp.npy")
+    table = np.load(path)
+
+    return table
+
+
 def mean_free_path(nu_mfp, T_mfp, n_e_mfp):
-    """Calculate the mean free path
+    """Calculate the mean free path using bilinear interpolation.
 
     Args:
-        nu_mfp: The frequency of photons
-        T_mfp: The temperature of electrons
-        n_e_mfp: The number density of electrons
+        nu_mfp: The frequency of photons in Hz
+        T_mfp: The temperature of electrons in K
+        n_e_mfp: The number density of electrons in cm^-3
 
     Return:
-        The means free path
+        The means free path in cm
 
     Ref:
         Pozdnyakov et al. 1977, SvA, Section 5
@@ -432,20 +458,28 @@ def mean_free_path(nu_mfp, T_mfp, n_e_mfp):
         Ghosh, 2013, PhD thesis, formula [3.30]-[3.32]
 
     """
-    # linear interpolation
-    loc_t_mfp = int(math.log10(T_mfp))
-    if loc_t_mfp > 14:
-        loc_t_mfp = 14
-    loc_nu_mfp = int(math.log10(nu_mfp))
-    if loc_nu_mfp > 29:
-        loc_nu_mfp = 29
-    dt_mfp = np.minimum(math.log10(T_mfp) - loc_t_mfp, 1)
-    dnu_mfp = np.minimum(math.log10(nu_mfp) - loc_nu_mfp, 1)
-    lambda_mfp = data_mfp[loc_t_mfp][loc_nu_mfp] * (1 - dt_mfp) * (1 - dnu_mfp)
-    lambda_mfp += data_mfp[loc_t_mfp][loc_nu_mfp + 1] * (1 - dt_mfp) * dnu_mfp
-    lambda_mfp += data_mfp[loc_t_mfp + 1][loc_nu_mfp] * dt_mfp * (1 - dnu_mfp)
-    lambda_mfp += data_mfp[loc_t_mfp + 1][loc_nu_mfp + 1] * dt_mfp * dnu_mfp
-    return lambda_mfp / n_e_mfp
+    # Load the lookup table
+    table = _load_mfp_table()
+    nt, nf = table.shape
+
+    # Convert temperature and frequency to grid coordinates
+    t = min(max(math.log10(T_mfp) * MFP_DENSITY, 0.0), nt - 1)  # make sure t is within bounds
+    f = min(max(math.log10(nu_mfp) * MFP_DENSITY, 0.0), nf - 1)  # make sure f is within bounds
+
+    # Lower indices of the interpolation cell
+    i = min(int(t), nt - 2)
+    j = min(int(f), nf - 2)
+
+    # Relative positions within the interpolation cell
+    dt = t - i
+    df = f - j
+
+    # Linear interpolation along the frequency axis
+    low = (1 - df) * table[i, j] + df * table[i, j + 1]
+    high = (1 - df) * table[i + 1, j] + df * table[i + 1, j + 1]
+
+    # Linear interpolation along the temperature axis
+    return ((1 - dt) * low + dt * high) / n_e_mfp
 
 
 def find_moment(T_fm, omega_fm, nu_fm):
@@ -467,9 +501,10 @@ def find_moment(T_fm, omega_fm, nu_fm):
 
     """
     theta_fm = k * T_fm / (m_e * c * c)
-    condition_fm, verify_fm = 0.0, 0.0
-    p_fm, v_fm = 0.0, np.array([0, 0, 0])
+    verify_fm = 0.0
+    
     while verify_fm <= 0.0:
+        condition_fm = 0.0  # make sure to resample p_fm if the electron is declined at verify_fm
         if theta_fm <= 0.29:
             while condition_fm <= 0.0:
                 x1_fm = random.random()
@@ -486,12 +521,14 @@ def find_moment(T_fm, omega_fm, nu_fm):
                 eta_pp_fm = - theta_fm * math.log(x123_fm * x4_fm)
                 p_fm = m_e * c * eta_p_fm
                 condition_fm = eta_pp_fm * eta_pp_fm - eta_p_fm * eta_p_fm - 1.0
+
         beta_fm = p_fm / math.sqrt(p_fm * p_fm + m_e * m_e * c * c)
         gamma_fm = 1.0 / math.sqrt(1.0 - beta_fm * beta_fm)
         v_fm = rand_unit_vector()
         mu_fm = np.dot(omega_fm, v_fm)
         x_p_fm = 2.0 * h * nu_fm / (m_e * c * c) * gamma_fm * (1.0 - mu_fm * beta_fm)
-        verify_fm = 0.375 * sigma_kn(x_p_fm) * (1.0 - mu_fm / c) - random.random()
+        verify_fm = 0.375 * sigma_kn(x_p_fm) * (1.0 - mu_fm * beta_fm) - random.random()
+
     return p_fm, v_fm
 
 
@@ -520,7 +557,7 @@ def get_mfp_data(nu_gmd, T_gmd, n_e_gmd):
         n_e_gmd: The number density of electrons
 
     Return:
-        The means free path times the number density of electrons,
+        The means free path,
 
     Ref:
         Pozdnyakov et al. 1977, SvA, Section 5
@@ -585,4 +622,4 @@ def phi_cs(x_cs):
     elif x_cs <= 3.5:
         return (1 + x_cs) * np.log(1 + x_cs) - 0.94 * x_cs - 0.00925
     else:
-        return (1 + x_cs) * np.log(1 + x_cs) + 0.5 * x_cs - 13.16 * np.log(2 + 0.076 * x_cs) + 9.214
+        return (1 + x_cs) * np.log(1 + x_cs) - 0.5 * x_cs - 13.16 * np.log(2 + 0.076 * x_cs) + 9.214
